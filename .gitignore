@@ -1,0 +1,12 @@
+# Build outputs & intermediate objects
+build/
+bin/
+*.o
+*.exe
+
+# Editor / OS temp files
+.vscode/
+.vs/
+*.tmp
+.DS_Store
+Thumbs.db
