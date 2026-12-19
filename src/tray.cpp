@@ -84,6 +84,7 @@ HICON TrayIcon::createAppIcon() {
 
 bool TrayIcon::create(HWND ownerHwnd, const std::wstring& tooltip) {
     owner_ = ownerHwnd;
+    tooltip_ = tooltip;
     if (!hIcon_) hIcon_ = createAppIcon();
 
     NOTIFYICONDATAW nid{};
@@ -93,7 +94,7 @@ bool TrayIcon::create(HWND ownerHwnd, const std::wstring& tooltip) {
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     nid.uCallbackMessage = WM_TRAY_CALLBACK;
     nid.hIcon = hIcon_;
-    wcsncpy_s(nid.szTip, tooltip.c_str(), _TRUNCATE);
+    wcsncpy_s(nid.szTip, tooltip_.c_str(), _TRUNCATE);
 
     added_ = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
     if (added_) {
@@ -101,6 +102,12 @@ bool TrayIcon::create(HWND ownerHwnd, const std::wstring& tooltip) {
         Shell_NotifyIconW(NIM_SETVERSION, &nid);
     }
     return added_;
+}
+
+bool TrayIcon::recreate() {
+    if (!owner_) return false;
+    added_ = false;
+    return create(owner_, tooltip_);
 }
 
 void TrayIcon::destroy() {

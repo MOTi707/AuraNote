@@ -8,6 +8,7 @@ class TrayIcon {
 public:
     ~TrayIcon();
     bool create(HWND ownerHwnd, const std::wstring& tooltip);
+    bool recreate();
     void destroy();
     bool showBalloon(const std::wstring& title, const std::wstring& message);
     HICON icon() const { return hIcon_; }
@@ -17,5 +18,6 @@ private:
 
     HWND owner_ = nullptr;
     HICON hIcon_ = nullptr;
+    std::wstring tooltip_;
     bool added_ = false;
 };

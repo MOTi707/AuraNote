@@ -22,6 +22,7 @@ constexpr UINT TIMER_ANIM       = 101;
 constexpr UINT TIMER_SAVE       = 102;
 constexpr UINT TIMER_REMINDER   = 103;
 constexpr UINT TIMER_DOCK_CHECK = 104;
+constexpr UINT TIMER_PILL_HOVER = 201;
 
 constexpr int IDC_QUICK_INPUT = 3001;
 constexpr int IDC_INLINE_EDIT = 3002;
@@ -29,8 +30,10 @@ constexpr int IDC_NOTE_EDIT   = 3003;
 
 constexpr float HEADER_H         = 46.0f;
 constexpr float PAD_X            = 14.0f;
-constexpr float DOCK_PILL_HIT_W  = 14.0f;
-constexpr float DOCK_PILL_HIT_H  = 112.0f;
+constexpr float DOCK_PILL_HIT_W  = 7.0f;
+constexpr float DOCK_PILL_HIT_H  = 98.0f;
+constexpr UINT  DOCK_HOVER_DELAY_MS = 120;
+constexpr int   DOCK_EXPAND_MARGIN_PX = 18;
 
 std::wstring formatShortTime(int64_t epochSec) {
     if (epochSec <= 0) return L"";
@@ -97,9 +100,29 @@ bool MainWindow::init(bool startedWithAutostart) {
     wc.lpszClassName = L"AuraNoteMainWindow";
     RegisterClassExW(&wc);
 
+    msgTaskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
+
     RECT r = data_.config.mainRect;
     int w = std::max<int>(290, r.right - r.left);
     int h = std::max<int>(320, r.bottom - r.top);
+
+    if (data_.config.dockSide == DockSide::None) {
+        HMONITOR hMon = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hMon, &mi)) {
+            RECT wa = mi.rcWork;
+            int maxW = std::max<int>(290, wa.right - wa.left);
+            int maxH = std::max<int>(320, wa.bottom - wa.top);
+            w = std::min(w, maxW);
+            h = std::min(h, maxH);
+            r.left = std::clamp<LONG>(r.left, wa.left, std::max<LONG>(wa.left, wa.right - w));
+            r.top  = std::clamp<LONG>(r.top,  wa.top,  std::max<LONG>(wa.top,  wa.bottom - h));
+            r.right = r.left + w;
+            r.bottom = r.top + h;
+            data_.config.mainRect = r;
+        }
+    }
 
     hwnd_ = CreateWindowExW(
         WS_EX_TOOLWINDOW,
@@ -185,13 +208,13 @@ void MainWindow::createChildControls() {
         0, 0, 100, 24,
         hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_QUICK_INPUT)),
         GetModuleHandleW(nullptr), nullptr);
-    SendMessageW(hQuickInput_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"添加待办事项，回车确认..."));
+    SendMessageW(hQuickInput_, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"添加待办事项，回车确认..."));
     win_effects::attachOpaqueEditSubclass(hQuickInput_);
     SetWindowSubclass(hQuickInput_, QuickEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(this));
 
     hInlineEdit_ = CreateWindowExW(
         0, L"EDIT", L"",
-        WS_CHILD | ES_AUTOHSCROLL,
+        WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
         0, 0, 100, 24,
         hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_INLINE_EDIT)),
         GetModuleHandleW(nullptr), nullptr);
@@ -619,7 +642,7 @@ void MainWindow::updateDockPillVisual() {
 
     RECT wa = getMonitorWorkArea();
     float scale = win_effects::getDpiScale(hwnd_);
-    int w = std::max<int>(10, static_cast<int>(std::lround(DOCK_PILL_HIT_W * scale)));
+    int w = std::max<int>(6, static_cast<int>(std::lround(DOCK_PILL_HIT_W * scale)));
     int h = std::max<int>(44, static_cast<int>(std::lround(DOCK_PILL_HIT_H * scale)));
 
     int cardH = std::max<int>(320, data_.config.mainRect.bottom - data_.config.mainRect.top);
@@ -640,7 +663,7 @@ void MainWindow::updateDockPillVisual() {
 
         float pillW = 5.0f;
         float pillH = 98.0f;
-        float px = (data_.config.dockSide == DockSide::Left) ? 1.5f : (DOCK_PILL_HIT_W - 1.5f - pillW);
+        float px = (data_.config.dockSide == DockSide::Left) ? 1.0f : (DOCK_PILL_HIT_W - 1.0f - pillW);
         float py = (DOCK_PILL_HIT_H - pillH) * 0.5f;
 
         Gdiplus::Color blueCol = isDark_ ? Gdiplus::Color(240, 10, 132, 255)
@@ -665,8 +688,12 @@ void MainWindow::showDockPill() {
 }
 
 void MainWindow::hideDockPill() {
-    if (hDockPill_ && IsWindowVisible(hDockPill_)) {
-        ShowWindow(hDockPill_, SW_HIDE);
+    pillHoverTracking_ = false;
+    if (hDockPill_) {
+        KillTimer(hDockPill_, TIMER_PILL_HOVER);
+        if (IsWindowVisible(hDockPill_)) {
+            ShowWindow(hDockPill_, SW_HIDE);
+        }
     }
 }
 
@@ -705,6 +732,34 @@ LRESULT CALLBACK MainWindow::DockPillWndProc(HWND hwnd, UINT msg, WPARAM wParam,
             win_effects::handleWindowPosChanging(hwnd, reinterpret_cast<WINDOWPOS*>(lParam), self->data_.config.zOrder);
             return 0;
         case WM_MOUSEMOVE:
+            if (self->data_.config.dockSide != DockSide::None && !self->dockExpanded_) {
+                if (!self->pillHoverTracking_) {
+                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                    TrackMouseEvent(&tme);
+                    self->pillHoverTracking_ = true;
+                    SetTimer(hwnd, TIMER_PILL_HOVER, DOCK_HOVER_DELAY_MS, nullptr);
+                }
+            }
+            return 0;
+        case WM_MOUSELEAVE:
+            self->pillHoverTracking_ = false;
+            KillTimer(hwnd, TIMER_PILL_HOVER);
+            return 0;
+        case WM_TIMER:
+            if (wParam == TIMER_PILL_HOVER) {
+                KillTimer(hwnd, TIMER_PILL_HOVER);
+                self->pillHoverTracking_ = false;
+                if (self->data_.config.dockSide != DockSide::None && !self->dockExpanded_) {
+                    POINT pt{};
+                    RECT pr{};
+                    GetCursorPos(&pt);
+                    GetWindowRect(hwnd, &pr);
+                    if (PtInRect(&pr, pt)) {
+                        self->expandFromDockPill();
+                    }
+                }
+            }
+            return 0;
         case WM_LBUTTONDOWN:
             if (self->data_.config.dockSide != DockSide::None && !self->dockExpanded_) {
                 self->expandFromDockPill();
@@ -728,7 +783,7 @@ void MainWindow::applyDockPositionImmediate() {
     int w = std::max<int>(290, data_.config.mainRect.right - data_.config.mainRect.left);
     int h = std::max<int>(320, data_.config.mainRect.bottom - data_.config.mainRect.top);
     int y = std::clamp<int>(data_.config.mainRect.top, wa.top, std::max<int>(wa.top, wa.bottom - h));
-    int marginPx = static_cast<int>(8 * scale);
+    int marginPx = static_cast<int>(DOCK_EXPAND_MARGIN_PX * scale);
 
     float hiddenX = (data_.config.dockSide == DockSide::Left)
         ? static_cast<float>(wa.left - w)
@@ -767,7 +822,7 @@ void MainWindow::setDockSide(DockSide side) {
         GetWindowRect(hwnd_, &wr);
         float scale = win_effects::getDpiScale(hwnd_);
         int w = std::max<int>(290, data_.config.mainRect.right - data_.config.mainRect.left);
-        int marginPx = static_cast<int>(8 * scale);
+        int marginPx = static_cast<int>(DOCK_EXPAND_MARGIN_PX * scale);
         float hiddenX = (side == DockSide::Left) ? static_cast<float>(wa.left - w) : static_cast<float>(wa.right);
         float visibleX = (side == DockSide::Left) ? static_cast<float>(wa.left + marginPx) : static_cast<float>(wa.right - w - marginPx);
         float denom = visibleX - hiddenX;
@@ -802,7 +857,14 @@ void MainWindow::switchGroup(const std::wstring& groupId) {
         bool hasNonEmptyOther = false;
         NoteItem* cur = activeNote();
         bool curIsEmpty = (cur && cur->content.find_first_not_of(L" \t\r\n") == std::wstring::npos);
-        if (curIsEmpty) {
+        bool curIsTornOut = false;
+        if (cur) {
+            curIsTornOut = cur->tornOut;
+            for (const auto& c : tornCards_) {
+                if (c && c->noteId() == cur->id) { curIsTornOut = true; break; }
+            }
+        }
+        if (curIsEmpty && !curIsTornOut) {
             for (const auto& n : data_.notes) {
                 if (n.groupId == gid && n.id != cur->id &&
                     n.content.find_first_not_of(L" \t\r\n") != std::wstring::npos) {
@@ -1037,6 +1099,9 @@ void MainWindow::showBuiltInReminderToast(const TodoItem& t) {
             if (item.id == todoId) {
                 item.done = true;
                 item.pinned = false;
+                item.hasReminder = false;
+                item.reminderEpochSec = 0;
+                item.reminderFired = false;
                 item.updatedAt = storage::nowEpochSec();
                 sound::playCompleteChime();
                 break;
@@ -1067,7 +1132,7 @@ void MainWindow::showBuiltInReminderToast(const TodoItem& t) {
 
     int slot = static_cast<int>(reminderToasts_.size());
     auto toast = std::make_unique<ReminderToastWindow>(
-        t.id, t.text, t.reminderEpochSec, isDark_, slot, std::move(cb));
+        t.id, t.text, t.reminderEpochSec, isDark_, slot, std::move(cb), hwnd_);
     if (toast->create()) {
         reminderToasts_.push_back(std::move(toast));
     }
@@ -1504,54 +1569,79 @@ void MainWindow::renderTodoView(Gdiplus::Graphics& g, const theme::Palette& pal,
             Gdiplus::RectF tr(textLeft, textTop, textMaxW, std::max(singleLineH_, ry + rh - 6.0f - textTop));
             g.DrawString(item->text.c_str(), static_cast<INT>(item->text.size()), fontBody_.get(), tr, &sfTypo, &tb);
 
-            // Animated strikethrough across first line optical center
+            // Animated strikethrough across every wrapped visual line
             if (cProgress > 0.05f) {
-                Gdiplus::RectF bound{};
-                g.MeasureString(item->text.c_str(), static_cast<INT>(item->text.size()), fontBody_.get(),
-                                Gdiplus::RectF(0, 0, textMaxW, 400.0f), &sfTypo, &bound);
-                float lineW = std::min(bound.Width, textMaxW) * anim::easeOutCubic(cProgress);
-                float strikeY = textTop + singleLineH_ * 0.52f;
+                Gdiplus::StringFormat sfLine(Gdiplus::StringFormat::GenericTypographic());
+                sfLine.SetFormatFlags(sfLine.GetFormatFlags() |
+                                      Gdiplus::StringFormatFlagsMeasureTrailingSpaces |
+                                      Gdiplus::StringFormatFlagsLineLimit);
+                float lineStep = std::max(singleLineH_, fontBody_->GetHeight(&g));
+                float maxTextH = std::max(singleLineH_, ry + rh - 6.0f - textTop);
+                float easeP = anim::easeOutCubic(cProgress);
                 Gdiplus::Pen stPen(gfx::scaleAlpha(pal.textMuted, 0.75f * cProgress), 1.3f);
-                g.DrawLine(&stPen, textLeft, strikeY, textLeft + lineW, strikeY);
+
+                size_t offset = 0;
+                int lineIdx = 0;
+                const size_t totalLen = item->text.size();
+                while (offset < totalLen && lineIdx * lineStep < maxTextH) {
+                    Gdiplus::RectF lineBound{};
+                    INT charsFitted = 0;
+                    INT linesFilled = 0;
+                    INT rem = static_cast<INT>(totalLen - offset);
+                    g.MeasureString(item->text.c_str() + offset, rem, fontBody_.get(),
+                                    Gdiplus::RectF(0.0f, 0.0f, textMaxW, lineStep * 1.15f),
+                                    &sfLine, &lineBound, &charsFitted, &linesFilled);
+                    if (charsFitted <= 0) break;
+                    float lineW = std::min(lineBound.Width, textMaxW) * easeP;
+                    if (lineW > 0.5f) {
+                        float strikeY = textTop + lineIdx * lineStep + lineStep * 0.52f;
+                        g.DrawLine(&stPen, textLeft, strikeY, textLeft + lineW, strikeY);
+                    }
+                    offset += static_cast<size_t>(charsFitted);
+                    ++lineIdx;
+                }
             }
         }
 
-        // Right-side hover quick actions: Pin, Reminder Bell, Delete
-        float actAlpha = std::max(vis.hover.value, (item->pinned || item->hasReminder) ? 0.38f : 0.0f);
+        // Right-side hover quick actions: active tasks show Pin/Bell/Delete; completed tasks only show Delete
+        bool hasActiveBadge = (!item->done && (item->pinned || item->hasReminder));
+        float actAlpha = std::max(vis.hover.value, hasActiveBadge ? 0.38f : 0.0f);
         if (actAlpha > 0.02f) {
             float bx = w - PAD_X - 24.0f;
             float by = chkCy;
 
-            // Delete X
-            hitTargets_.push_back({ClickTarget::TodoDelete, item->id, -1, {bx, by - 11.0f, bx + 20.0f, by + 11.0f}});
+            // Delete X (register hit target only when actually visible on hover)
             if (vis.hover.value > 0.05f) {
+                hitTargets_.push_back({ClickTarget::TodoDelete, item->id, -1, {bx, by - 11.0f, bx + 20.0f, by + 11.0f}});
                 Gdiplus::Pen dp(gfx::scaleAlpha(pal.danger, vis.hover.value * 0.9f), 1.4f);
                 float cx = bx + 10.0f;
                 g.DrawLine(&dp, cx - 3.5f, by - 3.5f, cx + 3.5f, by + 3.5f);
                 g.DrawLine(&dp, cx + 3.5f, by - 3.5f, cx - 3.5f, by + 3.5f);
             }
 
-            // Alarm clock reminder
-            float rx = bx - 22.0f;
-            hitTargets_.push_back({ClickTarget::TodoBell, item->id, -1, {rx, by - 11.0f, rx + 20.0f, by + 11.0f}});
-            float bellA = item->hasReminder ? std::max(0.85f, vis.hover.value) : vis.hover.value;
-            if (bellA > 0.05f) {
-                Gdiplus::Color acCol = gfx::scaleAlpha(item->hasReminder ? pal.accent : pal.textSecondary, bellA);
-                gfx::drawAlarmClock(g, rx + 10.0f, by, acCol);
-            }
+            if (!item->done) {
+                // Alarm clock reminder
+                float rx = bx - 22.0f;
+                float bellA = item->hasReminder ? std::max(0.85f, vis.hover.value) : vis.hover.value;
+                if (bellA > 0.05f) {
+                    hitTargets_.push_back({ClickTarget::TodoBell, item->id, -1, {rx, by - 11.0f, rx + 20.0f, by + 11.0f}});
+                    Gdiplus::Color acCol = gfx::scaleAlpha(item->hasReminder ? pal.accent : pal.textSecondary, bellA);
+                    gfx::drawAlarmClock(g, rx + 10.0f, by, acCol);
+                }
 
-            // Pin
-            float px2 = rx - 22.0f;
-            hitTargets_.push_back({ClickTarget::TodoPin, item->id, -1, {px2, by - 11.0f, px2 + 20.0f, by + 11.0f}});
-            float pinA = item->pinned ? std::max(0.85f, vis.hover.value) : vis.hover.value;
-            if (pinA > 0.05f) {
-                Gdiplus::Color pc = gfx::scaleAlpha(item->pinned ? pal.pinBadgeText : pal.textSecondary, pinA);
-                Gdiplus::Pen pp(pc, 1.4f);
-                Gdiplus::SolidBrush pb(pc);
-                float cx = px2 + 10.0f;
-                if (item->pinned) g.FillEllipse(&pb, cx - 3.2f, by - 5.2f, 6.4f, 6.4f);
-                else g.DrawEllipse(&pp, cx - 3.2f, by - 5.2f, 6.4f, 6.4f);
-                g.DrawLine(&pp, cx, by + 1.2f, cx, by + 5.5f);
+                // Pin
+                float px2 = rx - 22.0f;
+                float pinA = item->pinned ? std::max(0.85f, vis.hover.value) : vis.hover.value;
+                if (pinA > 0.05f) {
+                    hitTargets_.push_back({ClickTarget::TodoPin, item->id, -1, {px2, by - 11.0f, px2 + 20.0f, by + 11.0f}});
+                    Gdiplus::Color pc = gfx::scaleAlpha(item->pinned ? pal.pinBadgeText : pal.textSecondary, pinA);
+                    Gdiplus::Pen pp(pc, 1.4f);
+                    Gdiplus::SolidBrush pb(pc);
+                    float cx = px2 + 10.0f;
+                    if (item->pinned) g.FillEllipse(&pb, cx - 3.2f, by - 5.2f, 6.4f, 6.4f);
+                    else g.DrawEllipse(&pp, cx - 3.2f, by - 5.2f, 6.4f, 6.4f);
+                    g.DrawLine(&pp, cx, by + 1.2f, cx, by + 5.5f);
+                }
             }
         }
     }
@@ -1647,12 +1737,19 @@ LRESULT CALLBACK MainWindow::QuickEditSubclassProc(HWND hwnd, UINT msg, WPARAM w
         if (self) self->addTodoFromQuickInput();
         return 0;
     }
+    if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == L'\n')) {
+        return 0; // Suppress default Windows beep on Enter in single-line EDIT
+    }
     return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
 LRESULT CALLBACK MainWindow::InlineEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
     auto* self = reinterpret_cast<MainWindow*>(dwRefData);
     if (msg == WM_KEYDOWN) {
+        if (wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
         if (wParam == VK_RETURN) {
             if (self) self->commitInlineEdit(true);
             return 0;
@@ -1661,6 +1758,8 @@ LRESULT CALLBACK MainWindow::InlineEditSubclassProc(HWND hwnd, UINT msg, WPARAM 
             if (self) self->commitInlineEdit(false);
             return 0;
         }
+    } else if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == L'\n' || wParam == VK_ESCAPE)) {
+        return 0; // Suppress default Windows beep on Enter/Esc
     } else if (msg == WM_KILLFOCUS) {
         if (self) self->commitInlineEdit(true);
     }
@@ -1746,7 +1845,7 @@ LRESULT MainWindow::handleMsg(UINT msg, WPARAM wParam, LPARAM lParam) {
                 data_.config.dockSide = side;
                 int w = std::max<int>(290, wr.right - wr.left);
                 int h = std::max<int>(320, wr.bottom - wr.top);
-                int marginPx = static_cast<int>(8 * scale);
+                int marginPx = static_cast<int>(DOCK_EXPAND_MARGIN_PX * scale);
                 int hiddenX = (side == DockSide::Left) ? (wa.left - w) : wa.right;
                 int visibleX = (side == DockSide::Left) ? (wa.left + marginPx) : (wa.right - w - marginPx);
                 int y = std::clamp<int>(wr.top, wa.top, std::max<int>(wa.top, wa.bottom - h));
@@ -1942,12 +2041,18 @@ LRESULT MainWindow::handleMsg(UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             if (ht.kind == ClickTarget::TodoCheck) {
+                if (editingTodoId_ == ht.id) {
+                    commitInlineEdit(true);
+                }
                 for (auto& t : data_.todos) {
                     if (t.id == ht.id) {
                         t.done = !t.done;
                         t.updatedAt = storage::nowEpochSec();
                         if (t.done) {
                             t.pinned = false;
+                            t.hasReminder = false;
+                            t.reminderEpochSec = 0;
+                            t.reminderFired = false;
                             sound::playCompleteChime();
                         }
                         break;
@@ -1973,7 +2078,7 @@ LRESULT MainWindow::handleMsg(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             if (ht.kind == ClickTarget::TodoBell) {
                 for (auto& t : data_.todos) {
-                    if (t.id == ht.id) {
+                    if (t.id == ht.id && !t.done) {
                         inModalMenu_ = true;
                         ReminderResult res = showReminderDialog(hwnd_, t.hasReminder, t.reminderEpochSec, isDark_);
                         inModalMenu_ = false;
@@ -1998,6 +2103,9 @@ LRESULT MainWindow::handleMsg(UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             if (ht.kind == ClickTarget::TodoDelete) {
+                if (editingTodoId_ == ht.id) {
+                    commitInlineEdit(false);
+                }
                 data_.todos.erase(
                     std::remove_if(data_.todos.begin(), data_.todos.end(), [&](const TodoItem& t) { return t.id == ht.id; }),
                     data_.todos.end());
@@ -2099,6 +2207,9 @@ LRESULT MainWindow::handleMsg(UINT msg, WPARAM wParam, LPARAM lParam) {
                     RECT wr{};
                     GetWindowRect(hwnd_, &wr);
                     InflateRect(&wr, 8, 8);
+                    RECT wa = getMonitorWorkArea();
+                    if (data_.config.dockSide == DockSide::Left) wr.left = std::min(wr.left, wa.left);
+                    if (data_.config.dockSide == DockSide::Right) wr.right = std::max(wr.right, wa.right);
                     if (!PtInRect(&wr, cur) && !editing) {
                         int64_t nowMs = GetTickCount64();
                         if (mouseLeftAtTick_ == 0) mouseLeftAtTick_ = nowMs;
@@ -2126,6 +2237,23 @@ LRESULT MainWindow::handleMsg(UINT msg, WPARAM wParam, LPARAM lParam) {
                 std::remove_if(reminderToasts_.begin(), reminderToasts_.end(),
                                [](const std::unique_ptr<ReminderToastWindow>& r) { return !r || r->hwnd() == nullptr; }),
                 reminderToasts_.end());
+            for (size_t i = 0; i < reminderToasts_.size(); ++i) {
+                if (reminderToasts_[i]) {
+                    reminderToasts_[i]->setSlotIndex(static_cast<int>(i));
+                }
+            }
+            return 0;
+
+        case WM_APP_WAKE_INSTANCE:
+            wakeFromTray();
+            return 0;
+
+        case WM_QUERYENDSESSION:
+            storage::saveData(data_);
+            return TRUE;
+
+        case WM_ENDSESSION:
+            if (wParam) storage::saveData(data_);
             return 0;
 
         case WM_TRAY_CALLBACK: {
@@ -2145,6 +2273,10 @@ LRESULT MainWindow::handleMsg(UINT msg, WPARAM wParam, LPARAM lParam) {
             storage::saveData(data_);
             PostQuitMessage(0);
             return 0;
+    }
+    if (msgTaskbarCreated_ != 0 && msg == msgTaskbarCreated_) {
+        tray_.recreate();
+        return 0;
     }
     return DefWindowProcW(hwnd_, msg, wParam, lParam);
 }

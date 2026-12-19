@@ -16,12 +16,13 @@ struct ReminderToastCallbacks {
 class ReminderToastWindow {
 public:
     ReminderToastWindow(std::wstring todoId, std::wstring text, int64_t epochSec,
-                        bool dark, int slotIndex, ReminderToastCallbacks cb);
+                        bool dark, int slotIndex, ReminderToastCallbacks cb, HWND anchorHwnd = nullptr);
     ~ReminderToastWindow();
 
     bool create();
     void destroy();
     void refreshTheme(bool dark);
+    void setSlotIndex(int slotIndex);
     HWND hwnd() const { return hwnd_; }
     const std::wstring& todoId() const { return todoId_; }
 
@@ -44,6 +45,7 @@ private:
     std::wstring timeStr_;
     bool dark_ = false;
     int slotIndex_ = 0;
+    HWND anchorHwnd_ = nullptr;
     ReminderToastCallbacks cb_;
 
     HWND hwnd_ = nullptr;

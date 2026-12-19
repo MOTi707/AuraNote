@@ -23,12 +23,13 @@ std::wstring formatHm(int64_t sec) {
 } // namespace
 
 ReminderToastWindow::ReminderToastWindow(std::wstring todoId, std::wstring text, int64_t epochSec,
-                                         bool dark, int slotIndex, ReminderToastCallbacks cb)
+                                         bool dark, int slotIndex, ReminderToastCallbacks cb, HWND anchorHwnd)
     : todoId_(std::move(todoId)),
       text_(std::move(text)),
       timeStr_(formatHm(epochSec)),
       dark_(dark),
       slotIndex_(slotIndex),
+      anchorHwnd_(anchorHwnd),
       cb_(std::move(cb)) {}
 
 ReminderToastWindow::~ReminderToastWindow() {
@@ -54,10 +55,21 @@ void ReminderToastWindow::ensureResources() {
     fontBtn_   = std::make_unique<Gdiplus::Font>(L"Microsoft YaHei UI", 12.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 }
 
+void ReminderToastWindow::setSlotIndex(int slotIndex) {
+    if (slotIndex_ != slotIndex) {
+        slotIndex_ = slotIndex;
+        updateWindowPos();
+    }
+}
+
 void ReminderToastWindow::updateWindowPos() {
     if (!hwnd_) return;
+    HMONITOR hMon = MonitorFromWindow(anchorHwnd_ ? anchorHwnd_ : hwnd_, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
     RECT wa{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    if (GetMonitorInfoW(hMon, &mi)) wa = mi.rcWork;
+    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     float scale = win_effects::getDpiScale(hwnd_);
     int w = static_cast<int>(CARD_W * scale);
     int h = static_cast<int>(CARD_H * scale);
@@ -86,8 +98,12 @@ bool ReminderToastWindow::create() {
         registered = true;
     }
 
+    HMONITOR hMon = MonitorFromWindow(anchorHwnd_ ? anchorHwnd_ : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
     RECT wa{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    if (GetMonitorInfoW(hMon, &mi)) wa = mi.rcWork;
+    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     int initW = static_cast<int>(CARD_W);
     int initH = static_cast<int>(CARD_H);
 

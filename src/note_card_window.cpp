@@ -10,6 +10,24 @@ namespace {
 constexpr UINT TIMER_CARD_ANIM = 1;
 constexpr int IDC_CARD_EDIT = 2001;
 constexpr float HEADER_H = 36.0f;
+
+LRESULT CALLBACK CardEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                      UINT_PTR uIdSubclass, DWORD_PTR /*dwRefData*/) {
+    if (msg == WM_KEYDOWN && wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+        SendMessageW(hwnd, EM_SETSEL, 0, -1);
+        return 0;
+    }
+    if (msg == WM_MOUSEWHEEL) {
+        short delta = GET_WHEEL_DELTA_WPARAM(wParam);
+        int lines = -(delta / 120) * 3;
+        SendMessageW(hwnd, EM_LINESCROLL, 0, lines);
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, CardEditSubclassProc, uIdSubclass);
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
 }
 
 NoteCardWindow::NoteCardWindow(std::wstring noteId, NoteCardCallbacks cb)
@@ -56,6 +74,7 @@ bool NoteCardWindow::create() {
         GetModuleHandleW(nullptr), nullptr);
     if (hEdit_) {
         win_effects::attachOpaqueEditSubclass(hEdit_);
+        SetWindowSubclass(hEdit_, CardEditSubclassProc, 1, 0);
     }
 
     hTooltip_ = CreateWindowExW(

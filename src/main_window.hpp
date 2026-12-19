@@ -12,6 +12,8 @@
 #include <unordered_map>
 #include <vector>
 
+constexpr UINT WM_APP_WAKE_INSTANCE = WM_APP + 52;
+
 class MainWindow {
 public:
     MainWindow();
@@ -136,6 +138,7 @@ private:
     // Docking animation: 0 = tucked into edge blue pill, 1 = slid open
     anim::SmoothFloat dockSlide_{1.0f, 1.0f, 28.0f};
     bool dockExpanded_ = true;
+    bool pillHoverTracking_ = false;
     int64_t mouseLeftAtTick_ = 0;
     int64_t manualDockAtTick_ = 0;
 
@@ -167,6 +170,7 @@ private:
     bool suppressNoteChange_ = false;
     bool inModalMenu_ = false;
     bool temporarilyRaised_ = false;
+    UINT msgTaskbarCreated_ = 0;
 
     TrayIcon tray_;
     std::vector<std::unique_ptr<NoteCardWindow>> tornCards_;

@@ -1,7 +1,14 @@
 #include "reminder_dialog.hpp"
 #include "win_effects.hpp"
 #include <commctrl.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
+#include <algorithm>
 #include <ctime>
+
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
 
 namespace {
 
@@ -22,6 +29,9 @@ struct DialogState {
     HWND hDate = nullptr;
     HWND hTime = nullptr;
     HFONT hFont = nullptr;
+    HBRUSH hBgBrush = nullptr;
+    COLORREF bgRgb = RGB(255, 255, 255);
+    COLORREF textRgb = RGB(28, 28, 30);
     bool dark = false;
     bool done = false;
 };
@@ -56,6 +66,24 @@ LRESULT CALLBACK ReminderWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     auto* st = reinterpret_cast<DialogState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
     switch (msg) {
+        case WM_ERASEBKGND:
+            if (st && st->hBgBrush) {
+                HDC hdc = reinterpret_cast<HDC>(wParam);
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                FillRect(hdc, &rc, st->hBgBrush);
+                return 1;
+            }
+            break;
+        case WM_CTLCOLORDLG:
+        case WM_CTLCOLORSTATIC:
+            if (st && st->hBgBrush) {
+                HDC hdc = reinterpret_cast<HDC>(wParam);
+                SetTextColor(hdc, st->textRgb);
+                SetBkColor(hdc, st->bgRgb);
+                return reinterpret_cast<LRESULT>(st->hBgBrush);
+            }
+            break;
         case WM_COMMAND: {
             if (!st) break;
             int id = LOWORD(wParam);
@@ -137,8 +165,12 @@ ReminderResult showReminderDialog(HWND parent, bool hasExisting, int64_t existin
     int x = pr.left + (pr.right - pr.left - w) / 2;
     int y = pr.top + (pr.bottom - pr.top - h) / 2;
 
+    HMONITOR hMon = MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
     RECT wa{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    if (GetMonitorInfoW(hMon, &mi)) wa = mi.rcWork;
+    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     if (x < wa.left) x = wa.left + 12;
     if (y < wa.top) y = wa.top + 12;
     if (x + w > wa.right) x = wa.right - w - 12;
@@ -146,6 +178,11 @@ ReminderResult showReminderDialog(HWND parent, bool hasExisting, int64_t existin
 
     DialogState st;
     st.dark = dark;
+    if (dark) {
+        st.bgRgb = RGB(36, 37, 42);
+        st.textRgb = RGB(242, 242, 247);
+    }
+    st.hBgBrush = CreateSolidBrush(st.bgRgb);
 
     HWND dlg = CreateWindowExW(
         WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
@@ -153,8 +190,15 @@ ReminderResult showReminderDialog(HWND parent, bool hasExisting, int64_t existin
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         x, y, w, h, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
 
-    if (!dlg) return {};
+    if (!dlg) {
+        if (st.hBgBrush) DeleteObject(st.hBgBrush);
+        return {};
+    }
     SetWindowLongPtrW(dlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
+    if (dark) {
+        BOOL darkFlag = TRUE;
+        DwmSetWindowAttribute(dlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkFlag, sizeof(darkFlag));
+    }
 
     int fontH = -static_cast<int>(13 * scale);
     st.hFont = CreateFontW(fontH, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -169,6 +213,9 @@ ReminderResult showReminderDialog(HWND parent, bool hasExisting, int64_t existin
                                  dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                  GetModuleHandleW(nullptr), nullptr);
         SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(st.hFont), TRUE);
+        if (dark && wcscmp(cls, L"BUTTON") == 0) {
+            SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
+        }
         return c;
     };
 
@@ -208,5 +255,6 @@ ReminderResult showReminderDialog(HWND parent, bool hasExisting, int64_t existin
     EnableWindow(parent, TRUE);
     SetForegroundWindow(parent);
     if (st.hFont) DeleteObject(st.hFont);
+    if (st.hBgBrush) DeleteObject(st.hBgBrush);
     return st.result;
 }

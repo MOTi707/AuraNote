@@ -215,7 +215,14 @@ LRESULT CALLBACK OpaqueEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 HDC hdcMem = nullptr;
                 HPAINTBUFFER hbp = BeginBufferedPaint(hdc, &rc, BPBF_TOPDOWNDIB, nullptr, &hdcMem);
                 if (hbp && hdcMem) {
-                    DefSubclassProc(hwnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(hdcMem), PRF_CLIENT | PRF_ERASEBKGND);
+                    HWND hParent = GetParent(hwnd);
+                    HBRUSH hbr = hParent
+                        ? reinterpret_cast<HBRUSH>(SendMessageW(hParent, WM_CTLCOLOREDIT,
+                              reinterpret_cast<WPARAM>(hdcMem), reinterpret_cast<LPARAM>(hwnd)))
+                        : nullptr;
+                    if (!hbr) hbr = reinterpret_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
+                    FillRect(hdcMem, &rc, hbr);
+                    DefSubclassProc(hwnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(hdcMem), PRF_CLIENT);
                     BufferedPaintSetAlpha(hbp, nullptr, 255);
                     EndBufferedPaint(hbp, TRUE);
                 } else {
@@ -227,6 +234,12 @@ LRESULT CALLBACK OpaqueEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         }
         case WM_ERASEBKGND:
             return 1;
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS: {
+            LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
+            return r;
+        }
         case WM_CHAR:
         case WM_KEYDOWN:
         case WM_KEYUP:
@@ -234,8 +247,6 @@ LRESULT CALLBACK OpaqueEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         case WM_CUT:
         case WM_CLEAR:
         case WM_SETTEXT:
-        case WM_SETFOCUS:
-        case WM_KILLFOCUS:
         case WM_VSCROLL:
         case WM_HSCROLL:
         case WM_LBUTTONUP: {

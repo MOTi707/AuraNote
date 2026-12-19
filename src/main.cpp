@@ -10,8 +10,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
     if (hMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND existing = FindWindowW(L"AuraNoteMainWindow", nullptr);
         if (existing) {
-            ShowWindow(existing, SW_SHOW);
-            SetForegroundWindow(existing);
+            PostMessageW(existing, WM_APP_WAKE_INSTANCE, 0, 0);
         }
         CloseHandle(hMutex);
         return 0;
